@@ -10,6 +10,7 @@ from PyQt6.QtCore import QThread, pyqtSignal, QObject
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from src.scraper import KaganeScraper, Series
+from src.scraper import browser_session
 from config import get_config
 
 
@@ -28,6 +29,7 @@ class ScraperWorker(QThread):
     
     def run(self):
         """Run the scraping in background thread using API"""
+        browser_session.set_status_callback(self.progress.emit)
         try:
             self.progress.emit("Connecting to API...")
             self._scraper = KaganeScraper()
