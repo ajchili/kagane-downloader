@@ -41,9 +41,38 @@ def _cleanup_all_browsers():
 atexit.register(_cleanup_all_browsers)
 
 
+# Command names looked up on PATH, then fixed install locations, in order of
+# preference. The first one found is both launched and used for version
+# detection, so the downloaded chromedriver always matches the browser.
+_BROWSER_COMMANDS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+_BROWSER_PATHS = (
+    # macOS
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "~/Applications/Chromium.app/Contents/MacOS/Chromium",
+    # Windows
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+)
+
+
+def find_browser() -> str | None:
+    """Path of the Chrome/Chromium executable to use, or None if not found."""
+    for name in _BROWSER_COMMANDS:
+        path = shutil.which(name)
+        if path:
+            return path
+    for path in _BROWSER_PATHS:
+        path = os.path.expanduser(path)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def get_chrome_version() -> int | None:
-    """Auto-detect installed Chrome version from system"""
-    # Try Windows registry first
+    """Major version of the installed Chrome/Chromium (the one find_browser() picks)."""
+    # Windows: read the registry; chrome.exe --version doesn't print there
     try:
         import winreg
         for reg_path in [
@@ -54,41 +83,25 @@ def get_chrome_version() -> int | None:
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path)
                 version, _ = winreg.QueryValueEx(key, "version")
                 winreg.CloseKey(key)
-                major_version = int(version.split(".")[0])
-                return major_version
+                return int(version.split(".")[0])
             except (FileNotFoundError, OSError):
                 continue
     except ImportError:
         pass
-    
-    # Fallback: try running chrome --version
+
+    # macOS / Linux: ask the browser itself
+    browser = find_browser()
+    return _major_version([browser, "--version"]) if browser else None
+
+
+def _major_version(command: list[str]) -> int | None:
+    """Run e.g. `chrome --version` and return the major version number."""
     try:
-        chrome_paths = [
-            "google-chrome",
-            "chrome",
-            "chromium",
-            "chromium-browser",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
-        for chrome_path in chrome_paths:
-            try:
-                result = subprocess.run(
-                    [chrome_path, "--version"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5
-                )
-                if result.returncode == 0:
-                    match = re.search(r"(\d+)\.", result.stdout)
-                    if match:
-                        return int(match.group(1))
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                continue
-    except Exception:
-        pass
-    
-    return None
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"(\d+)\.\d+", result.stdout)
+    return int(match.group(1)) if result.returncode == 0 and match else None
 
 
 def _system_driver_kwargs() -> dict:
@@ -99,11 +112,19 @@ def _system_driver_kwargs() -> dict:
     copied to a user-writable location because uc patches the binary in place.
     """
     kwargs = {}
-    browser = next((shutil.which(n) for n in ("google-chrome", "chromium", "chromium-browser")
-                    if shutil.which(n)), None)
+    browser = find_browser()
     if browser:
         kwargs["browser_executable_path"] = browser
     driver = shutil.which("chromedriver")
+    if driver:
+        driver_major = _major_version([driver, "--version"])
+        browser_major = get_chrome_version()
+        if driver_major and browser_major and driver_major != browser_major:
+            console.print(
+                f"[yellow]Ignoring {driver}: it is chromedriver {driver_major} but the browser is "
+                f"{browser_major}. A matching chromedriver will be downloaded instead.[/]"
+            )
+            driver = None
     if driver:
         dest_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "kagane-downloader")
         os.makedirs(dest_dir, exist_ok=True)
