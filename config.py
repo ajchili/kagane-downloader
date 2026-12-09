@@ -3,6 +3,7 @@ Configuration management for Kagane Downloader
 """
 
 import json
+import os
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Literal
@@ -53,7 +54,13 @@ class Config:
 
     # Use legacy headless mode (--headless) instead of new (--headless=new)
     use_legacy_headless: bool = False
-    
+
+    # HTTP download server (server.py). Env vars KAGANE_SERVER_HOST,
+    # KAGANE_SERVER_PORT and KAGANE_API_KEY override these.
+    server_host: str = "127.0.0.1"
+    server_port: int = 8765
+    server_api_key: str = ""
+
     def save(self) -> None:
         """Save configuration to file"""
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
@@ -81,3 +88,15 @@ def get_config() -> Config:
 def save_config(config: Config) -> None:
     """Save the configuration"""
     config.save()
+
+
+def get_server_settings(config: Config | None = None) -> tuple[str, int, str]:
+    """Return (host, port, api_key) for the server, applying env var overrides.
+
+    Overrides are not written back to config.json.
+    """
+    config = config or get_config()
+    host = os.environ.get("KAGANE_SERVER_HOST") or config.server_host
+    port = int(os.environ.get("KAGANE_SERVER_PORT") or config.server_port)
+    api_key = os.environ.get("KAGANE_API_KEY", config.server_api_key)
+    return host, port, api_key
