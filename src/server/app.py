@@ -5,6 +5,7 @@ FastAPI app for requesting series downloads.
     GET  /jobs        recent jobs, newest first (?status=, ?limit=)
     GET  /jobs/{id}   one job with per-chapter results
     GET  /health      liveness check (no API key needed)
+    GET  /            small HTML page to queue series and watch jobs
 
 When an API key is configured, every /jobs route needs an X-API-Key header.
 """
@@ -15,11 +16,13 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response, Security
+from fastapi.responses import HTMLResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 
 from src.scraper import KaganeScraper
 
+from .page import PAGE
 from .store import STATUSES, JobStore
 from .worker import Worker
 
@@ -60,6 +63,10 @@ def create_app(download_dir: Path, api_key: str = "", start_worker: bool = True)
         if job is None:
             raise HTTPException(status_code=404, detail="job not found")
         return job
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> str:
+        return PAGE  # static; its API calls carry the key
 
     @app.get("/health")
     def health() -> dict:
