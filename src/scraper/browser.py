@@ -259,9 +259,12 @@ class BrowserManager:
                     timeout=5
                 )
             else:  # Unix/Linux/Mac
-                # Kill process group
+                # Kill process group, but never our own: chromedriver is
+                # started in this process's group, so killpg would kill us too.
                 try:
-                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    pgid = os.getpgid(pid)
+                    if pgid != os.getpgid(0):
+                        os.killpg(pgid, signal.SIGTERM)
                 except (ProcessLookupError, PermissionError):
                     pass
                 try:
