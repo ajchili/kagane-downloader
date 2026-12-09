@@ -8,6 +8,7 @@ import re
 import os
 import signal
 import atexit
+import shutil
 import undetected_chromedriver as uc
 from rich.console import Console
 
@@ -65,6 +66,8 @@ def get_chrome_version() -> int | None:
         chrome_paths = [
             "google-chrome",
             "chrome",
+            "chromium",
+            "chromium-browser",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         ]
@@ -86,6 +89,29 @@ def get_chrome_version() -> int | None:
         pass
     
     return None
+
+
+def _system_driver_kwargs() -> dict:
+    """Prefer a system-installed chromedriver/browser when present.
+
+    undetected-chromedriver otherwise downloads Google's chromedriver, which
+    only ships x86-64 Linux builds and so fails on ARM. The system driver is
+    copied to a user-writable location because uc patches the binary in place.
+    """
+    kwargs = {}
+    browser = next((shutil.which(n) for n in ("google-chrome", "chromium", "chromium-browser")
+                    if shutil.which(n)), None)
+    if browser:
+        kwargs["browser_executable_path"] = browser
+    driver = shutil.which("chromedriver")
+    if driver:
+        dest_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "kagane-downloader")
+        os.makedirs(dest_dir, exist_ok=True)
+        dest = os.path.join(dest_dir, "chromedriver")
+        if not os.path.exists(dest) or os.path.getmtime(dest) < os.path.getmtime(driver):
+            shutil.copy2(driver, dest)
+        kwargs["driver_executable_path"] = dest
+    return kwargs
 
 
 class BrowserManager:
@@ -147,13 +173,15 @@ class BrowserManager:
                         options=options,
                         use_subprocess=use_sub,
                         version_main=chrome_version,
-                        headless=headless
+                        headless=headless,
+                        **_system_driver_kwargs()
                     )
                 else:
                     self.driver = _SafeChrome(
                         options=options,
                         use_subprocess=use_sub,
-                        headless=headless
+                        headless=headless,
+                        **_system_driver_kwargs()
                     )
                 
                 # CRITICAL: Wait for browser to stabilize and switch to first handle
