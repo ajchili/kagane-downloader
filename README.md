@@ -26,6 +26,7 @@
 
 - 🖥️ **Modern GUI** - Dark themed PyQt6 + QML interface
 - 💻 **CLI and scripting** - Interactive menu, plus `download.py` for non-interactive and CSV bulk downloads
+- 🌐 **Download server** - `server.py` queues whole series over HTTP and skips chapters already downloaded
 - 📄 **Multiple Formats** - Save as images, PDF, or CBZ (with ComicInfo.xml)
 - 📥 **Parallel image downloads** - Pages of a chapter download concurrently; chapters run one at a time
 - 🐢 **Rate-limit friendly** - Requests are paced, and HTTP 429 responses are backed off automatically
@@ -118,6 +119,48 @@ Besides each series' own report, a CSV run writes to the download directory:
 > **Note:** older versions documented `python main.py download --url ...`. That command no
 > longer exists; use `download.py` instead.
 
+### Download server
+```bash
+python server.py
+```
+Runs an HTTP server (default `http://127.0.0.1:8765`) that queues whole series for download.
+Open `/` in a browser for a small page with a URL box and a live job list, or use the API
+from scripts, iOS Shortcuts, Home Assistant and so on. Interactive API docs are at `/docs`.
+
+```bash
+# Queue a series (every chapter not already downloaded)
+curl -X POST http://127.0.0.1:8765/jobs -H "X-API-Key: $KAGANE_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{"url": "https://kagane.moe/series/<name>-<id>"}'
+
+curl http://127.0.0.1:8765/jobs -H "X-API-Key: $KAGANE_API_KEY"          # recent jobs
+curl http://127.0.0.1:8765/jobs/<job-id> -H "X-API-Key: $KAGANE_API_KEY" # one job
+```
+
+| Route | Description |
+|-------|-------------|
+| `POST /jobs` | Body `{"url": "..."}` (series URL or ID). `201` with a new job, or `200` with the job already queued or running for that series. `422` if it isn't a series URL. |
+| `GET /jobs` | Recent jobs, newest first. Optional `?status=` and `?limit=` (default 50). |
+| `GET /jobs/{id}` | One job: status, counts, message and per-chapter results. |
+| `GET /health` | Liveness check; no API key needed. |
+
+- **Job status** goes `queued` → `running` → `done`, `partial` (some chapters failed) or
+  `failed`, with a `reason` using the codes [below](#-results-logs-and-reports), plus
+  `invalid_url` and `series_fetch_failed`.
+- **Already-downloaded chapters are skipped.** For `pdf`/`cbz`, a chapter counts as
+  downloaded when its `.pdf`/`.cbz` exists. For `images`, its folder must have a full set of
+  images and the latest report must not list it as failed. Re-posting a series therefore
+  fetches only new or previously failed chapters.
+- **One job at a time**, in the order queued. Jobs are kept in
+  `<download directory>/server-jobs.db`, so the queue survives a restart. Stopping the server
+  (Ctrl-C) re-queues the running job, which resumes on the next start.
+- **Cloudflare:** run the server on a machine with a display. If kagane.moe shows a check,
+  the Chrome window opens there, and the running job's `message` says so. If the check isn't
+  completed within 5 minutes, the job fails with `cloudflare_check` and the next job starts.
+- **Access:** set `server_api_key` (or `KAGANE_API_KEY`) and send it in an `X-API-Key`
+  header. The server refuses to listen on a non-loopback address (e.g. `0.0.0.0` for LAN
+  access) without a key. The web page asks for the key once and remembers it in the browser.
+
 ## 🔍 How it works
 
 1. **Series and chapter info** come from the kagane.moe API over plain HTTP.
@@ -186,6 +229,9 @@ Missing keys use the defaults below.
 | `chapter_delay` | Seconds to wait between chapters | `3.0` |
 | `max_display_chapters` | Chapters listed in the CLI menu (`0` = all) | `0` |
 | `enable_logs` | Show error details in the interactive CLI | `false` |
+| `server_host` | Address `server.py` listens on (env `KAGANE_SERVER_HOST`) | `127.0.0.1` |
+| `server_port` | Port `server.py` listens on (env `KAGANE_SERVER_PORT`) | `8765` |
+| `server_api_key` | Required `X-API-Key` value; empty = no key (env `KAGANE_API_KEY`) | `""` |
 
 Getting `rate_limited` failures? Raise `request_delay` (e.g. to `1.0`). At the default,
 a 300-page chapter takes about 2.5 minutes. Because the pacing is shared across threads,
@@ -229,11 +275,14 @@ kagane-downloader/
 │   │   ├── browser_session.py  # Visible browser used for the Cloudflare check
 │   │   ├── browser.py          # Chromium/chromedriver management
 │   │   ├── rate_limit.py       # Request pacing and 429 backoff
-│   │   └── download_report.py  # Per-chapter results, log file and JSON report
+│   │   ├── download_report.py  # Per-chapter results, log file and JSON report
+│   │   └── existing.py         # Detects chapters already downloaded
+│   ├── server/                 # Download server: FastAPI app, job store, worker, web page
 │   ├── converter/              # PDF & CBZ conversion
 │   └── utils/
 ├── main.py                     # Interactive CLI
 ├── download.py                 # Non-interactive and CSV bulk downloads
+├── server.py                   # HTTP download server
 └── config.py                   # Configuration
 ```
 
