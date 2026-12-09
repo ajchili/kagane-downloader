@@ -25,7 +25,7 @@
 ## ✨ Features
 
 - 🖥️ **Modern GUI** - Dark themed PyQt6 + QML interface
-- 💻 **CLI and scripting** - Interactive menu, plus `download.py` for non-interactive runs
+- 💻 **CLI and scripting** - Interactive menu, plus `download.py` for non-interactive and CSV bulk downloads
 - 📄 **Multiple Formats** - Save as images, PDF, or CBZ (with ComicInfo.xml)
 - 📥 **Parallel image downloads** - Pages of a chapter download concurrently; chapters run one at a time
 - 🐢 **Rate-limit friendly** - Requests are paced, and HTTP 429 responses are backed off automatically
@@ -71,17 +71,48 @@ Choose **1** to download (paste a URL, then pick chapters) or **2** to change se
 
 ### Non-interactive download
 ```bash
-python download.py "https://kagane.moe/series/..."          # all chapters
-python download.py "https://kagane.moe/series/..." 1 2 12.5  # specific chapters
+python download.py "https://kagane.moe/series/..."               # all chapters
+python download.py "https://kagane.moe/series/..." 1 2 12.5       # specific chapters
+python download.py "https://kagane.moe/series/..." 1-10 15        # ranges are inclusive
 ```
-Chapter numbers are matched exactly as the site lists them. If none match, the available
-numbers are printed. Run it from the repository folder.
+Chapters are numbers as the site lists them (`12`, `12.5`) or numeric ranges (`1-10`, which
+also includes decimal chapters like `2.5`). Unmatched chapters are reported, along with the
+available numbers if nothing matches. Run it from the repository folder.
+
+### Bulk download from a CSV
+```bash
+python download.py --csv list.csv
+```
+The CSV needs a header row with a `url` column and an optional `chapters` column. Chapters
+use the same syntax as above, separated by spaces, commas or semicolons. An empty
+`chapters` cell means all chapters. Blank rows and rows whose `url` starts with `#` are ignored.
+
+```csv
+url,chapters
+https://kagane.moe/series/series-one-...,1-20
+https://kagane.moe/series/series-two-...,"3, 7, 12.5"
+https://kagane.moe/series/series-three-...,
+# https://kagane.moe/series/later-...,
+```
+
+Series are downloaded one after another and share the browser session and rate limits.
+Each row ends as `OK`, `PARTIAL` (some chapters failed), `FAILED` or `SKIPPED`, with a
+reason. Row-level reasons are `invalid_url`, `series_fetch_failed` and
+`no_matching_chapters`, plus the chapter reasons [below](#-results-logs-and-reports).
+Each row is labelled with its line number in the CSV. A failing row doesn't stop the
+batch, except an uncompleted Cloudflare check, after which the remaining rows are skipped.
+
+Besides each series' own report, a CSV run writes to the download directory:
+- `bulk-report-<timestamp>.json`: each row's outcome, failed chapters and the path to its series report.
+- `bulk-retry-<timestamp>.csv`, written only if something failed: the failed chapters
+  in the same CSV format, ready for `python download.py --csv bulk-retry-....csv`.
+  Rows that would fail the same way again (invalid URL, no matching chapters) are left out.
 
 | Exit code | Meaning |
 |-----------|---------|
-| `0` | All chapters downloaded |
-| `1` | Some chapters failed (see the report) |
-| `2` | Usage error (no URL given) |
+| `0` | Everything downloaded |
+| `1` | Some chapters or rows failed (see the reports) |
+| `2` | Usage or CSV error (no URL, missing file, no `url` column) |
 | `3` | Stopped because the Cloudflare check was not completed; worth retrying later |
 
 > **Note:** older versions documented `python main.py download --url ...`. That command no
@@ -202,7 +233,7 @@ kagane-downloader/
 │   ├── converter/              # PDF & CBZ conversion
 │   └── utils/
 ├── main.py                     # Interactive CLI
-├── download.py                 # Non-interactive download script
+├── download.py                 # Non-interactive and CSV bulk downloads
 └── config.py                   # Configuration
 ```
 

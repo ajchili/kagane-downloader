@@ -96,6 +96,7 @@ class DownloadRun:
         self.echo = echo
         self.started = datetime.now()
         self.results: list[ChapterResult] = []
+        self.report_path: Optional[Path] = None
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self.log = _file_logger(self.download_dir / LOG_FILE_NAME)
         self.log.info("START series=%r id=%s", series.title, series.series_id)
@@ -236,6 +237,7 @@ class DownloadRun:
             "chapters": [asdict(r) for r in self.results],
         }
         path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        self.report_path = path
         for line in self.summary_lines():
             self.log.info("SUMMARY %s", line.strip())
         self.log.info("REPORT %s", path)
