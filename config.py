@@ -42,6 +42,12 @@ class Config:
     # Max retries for failed image downloads
     max_retries: int = 3
 
+    # Minimum seconds between requests to the same server (all threads combined)
+    request_delay: float = 0.5
+
+    # Seconds to wait between chapters
+    chapter_delay: float = 3.0
+
     # Run browser in headless mode (hidden) or visible
     headless_mode: bool = False
 

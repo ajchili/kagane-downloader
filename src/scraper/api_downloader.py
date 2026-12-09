@@ -12,6 +12,7 @@ from typing import Callable, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
+from . import rate_limit
 from .api_client import KaganeAPIClient
 from .api_models import Book, Series
 
@@ -78,10 +79,24 @@ class APIChapterDownloader:
         return sanitized
     
     def download_image(self, url: str, output_path: Path) -> bool:
-        """Download a single image with retries"""
-        for attempt in range(self.max_retries):
+        """Download a single image, pacing requests and backing off on HTTP 429"""
+        limiter = rate_limit.for_url(url)
+        errors = 0
+        rate_limited = 0
+        while errors < self.max_retries:
             try:
+                limiter.wait()
                 response = self.session.get(url, timeout=self.request_timeout, stream=True, impersonate="chrome")
+                if response.status_code == 429:
+                    if rate_limited >= rate_limit.MAX_RATE_LIMIT_RETRIES:
+                        return False
+                    delay = rate_limit.backoff_delay(
+                        rate_limited,
+                        rate_limit.parse_retry_after(response.headers.get("retry-after")),
+                    )
+                    rate_limited += 1
+                    limiter.pause(delay)  # slows every thread hitting this host
+                    continue
                 response.raise_for_status()
                 
                 # Determine file extension from content-type or URL
@@ -113,9 +128,9 @@ class APIChapterDownloader:
                 return True
                 
             except Exception:
-                if attempt < self.max_retries - 1:
+                errors += 1
+                if errors < self.max_retries:
                     time.sleep(1)
-                continue
         
         return False
     

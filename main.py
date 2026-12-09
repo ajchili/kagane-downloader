@@ -278,6 +278,10 @@ def download_chapters_api(series: Series, books: list[Book], config: Config):
     from src.scraper import APIChapterDownloader
     from src.converter import create_pdf, create_cbz
     
+    from src.scraper import rate_limit
+    import time
+    rate_limit.configure(config.request_delay)
+    
     download_dir = Path(config.download_directory)
     download_dir.mkdir(parents=True, exist_ok=True)
     
@@ -303,6 +307,9 @@ def download_chapters_api(series: Series, books: list[Book], config: Config):
             )
             
             for idx, book in enumerate(books):
+                if idx > 0 and config.chapter_delay > 0:
+                    progress.update(overall_task, description=f"[cyan]Waiting {config.chapter_delay:g}s before next chapter...")
+                    time.sleep(config.chapter_delay)
                 progress.update(overall_task, description=f"[cyan]Loading Chapter {book.chapter_no}...")
                 
                 # Create chapter directory

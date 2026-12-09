@@ -103,14 +103,17 @@ _FETCH_JS = """
 const [method, url, headers, body, done] = arguments;
 fetch(url, {method, headers, body, credentials: 'include'})
   .then(async r => done({status: r.status, text: await r.text(),
-                         mitigated: r.headers.get('cf-mitigated') || ''}))
-  .catch(e => done({status: 0, text: String(e), mitigated: ''}));
+                         mitigated: r.headers.get('cf-mitigated') || '',
+                         retryAfter: r.headers.get('retry-after')}))
+  .catch(e => done({status: 0, text: String(e), mitigated: '', retryAfter: null}));
 """
 
 
 def browser_fetch(method: str, url: str, headers: Optional[dict] = None,
-                  body: Optional[str] = None, timeout: int = 60) -> tuple[int, str]:
-    """Run a request from inside the kagane.moe page. Returns (status, text).
+                  body: Optional[str] = None, timeout: int = 60) -> tuple[int, str, Optional[str]]:
+    """Run a request from inside the kagane.moe page.
+
+    Returns (status, text, retry_after_header).
 
     If the session has expired and the challenge comes back, the page is
     reloaded so the user can complete it again, and the request is retried once.
@@ -121,9 +124,10 @@ def browser_fetch(method: str, url: str, headers: Optional[dict] = None,
             driver.set_script_timeout(timeout)
             result = driver.execute_async_script(_FETCH_JS, method, url, headers or {}, body)
             status, text = result["status"], result["text"]
+            retry_after = result.get("retryAfter")
             hdrs = {"cf-mitigated": result["mitigated"]}
             if attempt == 0 and is_challenge_response(status, hdrs, text):
                 _load_origin_and_wait(driver)
                 continue
-            return status, text
-        return status, text
+            return status, text, retry_after
+        return status, text, retry_after

@@ -3,6 +3,7 @@ Download Worker - Background thread for downloading chapters using API
 """
 
 import sys
+import time
 from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT_DIR))
 from config import get_config
 from src.scraper import Series, Book
 from src.scraper.api_downloader import APIChapterDownloader
+from src.scraper import rate_limit
 from src.converter import create_pdf, create_cbz
 
 
@@ -38,6 +40,8 @@ class DownloadWorker(QThread):
         downloader = None
         
         try:
+            rate_limit.configure(config.request_delay)
+            
             # Create download directory
             download_dir = Path(config.download_directory)
             download_dir.mkdir(parents=True, exist_ok=True)
@@ -55,6 +59,12 @@ class DownloadWorker(QThread):
             for idx, book in enumerate(self.chapters):
                 if self._stop_requested:
                     break
+                
+                if idx > 0 and config.chapter_delay > 0:
+                    self.progress.emit(idx, len(self.chapters), f"Waiting {config.chapter_delay:g}s before next chapter...")
+                    time.sleep(config.chapter_delay)
+                    if self._stop_requested:
+                        break
                 
                 self.progress.emit(idx, len(self.chapters), f"Loading Chapter {book.chapter_no}...")
                 
