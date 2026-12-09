@@ -273,14 +273,21 @@ def download_manga_flow():
             console.print("[red]An error occurred. Enable logs in settings for details.[/]")
 
 
-def download_chapters_api(series: Series, books: list[Book], config: Config):
+def download_chapters_api(series: Series, books: list[Book], config: Config,
+                          show_progress: bool = True, on_result=None, should_stop=None):
     """Download chapters directly through the API.
 
     Each chapter's outcome is printed with a clear OK/FAILED/SKIPPED label and
     reason, appended to <download_dir>/kagane-downloader.log, and the whole run
     is written to a JSON report in the series folder. Returns the DownloadRun.
+
+    show_progress=False drops the progress bar and summary panel (for the
+    server). on_result(ChapterResult) is called as each chapter finishes.
+    should_stop() is checked before each chapter; when it returns True the
+    remaining chapters are skipped with reason "stopped".
     """
     import time
+    from contextlib import nullcontext
     from src.scraper import APIChapterDownloader, rate_limit
     from src.scraper.browser_session import ChallengeTimeout
     from src.scraper.download_report import DownloadRun
@@ -298,23 +305,36 @@ def download_chapters_api(series: Series, books: list[Book], config: Config):
     def echo(result):
         style = "green" if result.ok else ("yellow" if result.status == "skipped" else "red")
         console.print(f"[{style}]{escape(result.label())}[/]")
+        if on_result:
+            on_result(result)
+
+    class _NoProgress:
+        def add_task(self, *args, **kwargs):
+            return None
+
+        def update(self, *args, **kwargs):
+            pass
 
     run = DownloadRun(series, download_dir, echo=echo)
 
     try:
-        with Progress(
+        progress_ctx = Progress(
             SpinnerColumn(),
             TextColumn("[progress.description]{task.description}"),
             BarColumn(),
             TaskProgressColumn(),
             console=console
-        ) as progress:
+        ) if show_progress else nullcontext(_NoProgress())
+        with progress_ctx as progress:
             overall_task = progress.add_task(
                 f"[cyan]Downloading {len(books)} chapter(s)...",
                 total=len(books)
             )
 
             for idx, book in enumerate(books):
+                if should_stop and should_stop():
+                    run.skip_remaining(books[idx:], "stopped", "stopped by server shutdown")
+                    break
                 if idx > 0 and config.chapter_delay > 0:
                     progress.update(overall_task, description=f"[cyan]Waiting {config.chapter_delay:g}s before next chapter...")
                     time.sleep(config.chapter_delay)
@@ -344,6 +364,9 @@ def download_chapters_api(series: Series, books: list[Book], config: Config):
     finally:
         downloader.close()
         report_path = run.write_report()
+
+    if not show_progress:
+        return run
 
     # Display results
     console.print()
