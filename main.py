@@ -274,25 +274,33 @@ def download_manga_flow():
 
 
 def download_chapters_api(series: Series, books: list[Book], config: Config):
-    """Download chapters directly through the API (no browser required)"""
-    from src.scraper import APIChapterDownloader
-    from src.converter import create_pdf, create_cbz
-    
-    from src.scraper import rate_limit
+    """Download chapters directly through the API.
+
+    Each chapter's outcome is printed with a clear OK/FAILED/SKIPPED label and
+    reason, appended to <download_dir>/kagane-downloader.log, and the whole run
+    is written to a JSON report in the series folder. Returns the DownloadRun.
+    """
     import time
+    from src.scraper import APIChapterDownloader, rate_limit
+    from src.scraper.browser_session import ChallengeTimeout
+    from src.scraper.download_report import DownloadRun
+    from rich.markup import escape
+
     rate_limit.configure(config.request_delay)
-    
     download_dir = Path(config.download_directory)
-    download_dir.mkdir(parents=True, exist_ok=True)
-    
+
     downloader = APIChapterDownloader(
         download_dir=download_dir,
         max_concurrent_images=config.max_concurrent_images,
         max_retries=config.max_retries
     )
-    
-    results = []
-    
+
+    def echo(result):
+        style = "green" if result.ok else ("yellow" if result.status == "skipped" else "red")
+        console.print(f"[{style}]{escape(result.label())}[/]")
+
+    run = DownloadRun(series, download_dir, echo=echo)
+
     try:
         with Progress(
             SpinnerColumn(),
@@ -305,79 +313,49 @@ def download_chapters_api(series: Series, books: list[Book], config: Config):
                 f"[cyan]Downloading {len(books)} chapter(s)...",
                 total=len(books)
             )
-            
+
             for idx, book in enumerate(books):
                 if idx > 0 and config.chapter_delay > 0:
                     progress.update(overall_task, description=f"[cyan]Waiting {config.chapter_delay:g}s before next chapter...")
                     time.sleep(config.chapter_delay)
                 progress.update(overall_task, description=f"[cyan]Loading Chapter {book.chapter_no}...")
-                
-                # Create chapter directory
-                safe_title = downloader.sanitize_filename(series.title, max_length=50)
-                safe_chapter = downloader.sanitize_filename(f"Chapter_{book.chapter_no}_{book.title}", max_length=80)
-                chapter_dir = download_dir / safe_title / safe_chapter
-                chapter_dir.mkdir(parents=True, exist_ok=True)
-                
+
+                def on_image_progress(done: int, total: int, chapter_no: str = book.chapter_no, idx: int = idx):
+                    progress.update(
+                        overall_task,
+                        completed=idx + done / max(total, 1),
+                        description=f"[cyan]Ch.{chapter_no}: {done}/{total} images..."
+                    )
+
                 try:
-                    image_urls = downloader.get_page_urls(book.book_id)
-                    if image_urls:
-                        progress.update(overall_task, description=f"[cyan]Ch.{book.chapter_no}: Downloading {len(image_urls)} images...")
-                        
-                        def on_image_progress(done: int, total: int, chapter_no: str = book.chapter_no):
-                            progress.update(
-                                overall_task,
-                                completed=idx + done / max(total, 1),
-                                description=f"[cyan]Ch.{chapter_no}: {done}/{total} images..."
-                            )
-                        
-                        pages_downloaded = downloader.download_from_urls(image_urls, chapter_dir, on_image_progress)
-                        success = pages_downloaded > 0
-                    else:
-                        pages_downloaded = 0
-                        success = False
-                    results.append((book, success, chapter_dir, pages_downloaded))
-                except Exception as e:
-                    if config.enable_logs:
-                        console.print(f"[red]Error downloading Ch.{book.chapter_no}: {e}[/]")
-                    results.append((book, False, chapter_dir, 0))
-                
+                    run.download_chapter(downloader, book, config.download_format,
+                                         config.keep_images, on_image_progress)
+                except ChallengeTimeout:
+                    run.skip_remaining(
+                        books[idx + 1:], "cloudflare_check",
+                        "skipped because the Cloudflare check was not completed"
+                    )
+                    break
+                except KeyboardInterrupt:
+                    run.skip_remaining(books[idx:], "stopped", "stopped by user")
+                    break
+
                 progress.update(overall_task, completed=idx + 1)
-        
-        # Convert files if needed
-        if config.download_format in ("pdf", "cbz"):
-            with console.status(f"[cyan]Converting to {config.download_format.upper()}...[/]", spinner="dots"):
-                for book, success, chapter_dir, _ in results:
-                    if success and chapter_dir and chapter_dir.exists():
-                        try:
-                            if config.download_format == "pdf":
-                                create_pdf(chapter_dir, delete_images=not config.keep_images)
-                            elif config.download_format == "cbz":
-                                create_cbz(chapter_dir, series=series, book=book, delete_images=not config.keep_images)
-                        except Exception as e:
-                            if config.enable_logs:
-                                console.print(f"[red]Error converting Ch.{book.chapter_no}: {e}[/]")
     finally:
         downloader.close()
-    
+        report_path = run.write_report()
+
     # Display results
     console.print()
-    success_count = sum(1 for _, success, _, _ in results if success)
-    
-    if success_count == len(books):
-        console.print(Panel(
-            f"[bold green][OK] Successfully downloaded {success_count}/{len(books)} chapters![/]",
-            border_style="green"
-        ))
-    elif success_count > 0:
-        console.print(Panel(
-            f"[bold yellow][!] Downloaded {success_count}/{len(books)} chapters (some failed)[/]",
-            border_style="yellow"
-        ))
-    else:
-        console.print(Panel(
-            f"[bold red][X] Failed to download any chapters[/]",
-            border_style="red"
-        ))
+    lines = run.summary_lines()
+    ok, total = len(run.succeeded), len(run.results)
+    style = "green" if ok == total else ("yellow" if ok else "red")
+    body = escape("\n".join(lines) + f"\n\nReport: {report_path}")
+    retry = run.retry_command()
+    if retry:
+        body += escape(f"\nRetry:  {retry}")
+    console.print(Panel(f"[bold {style}]{body}[/]", border_style=style))
+    return run
 
 
 def settings_menu():

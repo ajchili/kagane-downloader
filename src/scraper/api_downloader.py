@@ -80,16 +80,25 @@ class APIChapterDownloader:
     
     def download_image(self, url: str, output_path: Path) -> bool:
         """Download a single image, pacing requests and backing off on HTTP 429"""
+        return self._fetch_image(url, output_path) is None
+
+    def _fetch_image(self, url: str, output_path: Path) -> Optional[str]:
+        """Download a single image. Returns None on success, else a failure reason.
+
+        Reasons: "rate_limited", "cloudflare_check", "http_<status>", "timeout",
+        "network_error".
+        """
         limiter = rate_limit.for_url(url)
         errors = 0
         rate_limited = 0
+        reason = "network_error"
         while errors < self.max_retries:
             try:
                 limiter.wait()
                 response = self.session.get(url, timeout=self.request_timeout, stream=True, impersonate="chrome")
                 if response.status_code == 429:
                     if rate_limited >= rate_limit.MAX_RATE_LIMIT_RETRIES:
-                        return False
+                        return "rate_limited"
                     delay = rate_limit.backoff_delay(
                         rate_limited,
                         rate_limit.parse_retry_after(response.headers.get("retry-after")),
@@ -97,7 +106,12 @@ class APIChapterDownloader:
                     rate_limited += 1
                     limiter.pause(delay)  # slows every thread hitting this host
                     continue
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    if (response.headers.get("cf-mitigated") or "").lower() == "challenge":
+                        reason = "cloudflare_check"
+                    else:
+                        reason = f"http_{response.status_code}"
+                    raise RuntimeError(reason)
                 
                 # Determine file extension from content-type or URL
                 content_type = response.headers.get('content-type', '')
@@ -125,14 +139,16 @@ class APIChapterDownloader:
                     for chunk in response.iter_content(chunk_size=8192):
                         f.write(chunk)
                 
-                return True
+                return None
                 
-            except Exception:
+            except Exception as e:
+                if not str(e).startswith(("http_", "cloudflare_check")):
+                    reason = "timeout" if "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower() else "network_error"
                 errors += 1
                 if errors < self.max_retries:
                     time.sleep(1)
-        
-        return False
+
+        return reason
     
     def download_from_urls(
         self,
@@ -149,11 +165,13 @@ class APIChapterDownloader:
             progress_callback: Optional callback(current, total)
         
         Returns:
-            Number of successfully downloaded images
+            Number of successfully downloaded images. Failed pages and their
+            reasons are left in `self.last_page_failures` ({page_no: reason}).
         """
         output_dir.mkdir(parents=True, exist_ok=True)
         total = len(image_urls)
         downloaded = 0
+        self.last_page_failures: dict[int, str] = {}
         
         # Sort URLs to maintain page order
         sorted_urls = image_urls
@@ -163,11 +181,14 @@ class APIChapterDownloader:
             
             for idx, url in enumerate(sorted_urls, 1):
                 output_path = output_dir / f"{idx:03d}"
-                future = executor.submit(self.download_image, url, output_path)
+                future = executor.submit(self._fetch_image, url, output_path)
                 futures[future] = idx
             
             for future in as_completed(futures):
-                if future.result():
+                reason = future.result()
+                if reason is not None:
+                    self.last_page_failures[futures[future]] = reason
+                else:
                     downloaded += 1
                     if progress_callback:
                         progress_callback(downloaded, total)
