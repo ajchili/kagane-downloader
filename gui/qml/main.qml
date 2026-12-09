@@ -69,6 +69,7 @@ ApplicationWindow {
         }
         
         function onLoadingError(error) {
+            isLoading = false
             statusText.text = "Error: " + error
         }
         
@@ -274,7 +275,8 @@ ApplicationWindow {
                     placeholderText: "Enter kagane.moe manga URL..."
                     font.pixelSize: 14
                     color: "white"
-                    
+                    onAccepted: if (!isLoading && text.length > 0) appController.fetchManga(text)
+
                     background: Rectangle {
                         radius: 8
                         color: "#16213e"
