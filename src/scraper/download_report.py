@@ -86,6 +86,22 @@ def _page_reason_category(page_reason: str) -> str:
     return "http_error" if page_reason.startswith("http_") else page_reason
 
 
+def series_folder(download_dir: Path, series: Series) -> Path:
+    """Folder a series is downloaded into."""
+    from .api_downloader import APIChapterDownloader
+    name = APIChapterDownloader.sanitize_filename(series.title, max_length=50)
+    return Path(download_dir) / (name or "series")
+
+
+def chapter_folder(download_dir: Path, series: Series, book: Book) -> Path:
+    """Folder a chapter's images are downloaded into. A converted chapter is
+    written next to it as <folder>.cbz or <folder>.pdf."""
+    from .api_downloader import APIChapterDownloader
+    name = APIChapterDownloader.sanitize_filename(
+        f"Chapter_{book.chapter_no}_{book.title}", max_length=80)
+    return series_folder(download_dir, series) / name
+
+
 class DownloadRun:
     """Collects chapter results for one run and writes the log + report."""
 
@@ -133,10 +149,7 @@ class DownloadRun:
         the rest of the run."""
         from ..converter import create_cbz, create_pdf
 
-        safe_title = downloader.sanitize_filename(self.series.title, max_length=50)
-        safe_chapter = downloader.sanitize_filename(
-            f"Chapter_{book.chapter_no}_{book.title}", max_length=80)
-        chapter_dir = self.download_dir / safe_title / safe_chapter
+        chapter_dir = chapter_folder(self.download_dir, self.series, book)
         chapter_dir.mkdir(parents=True, exist_ok=True)
 
         result = ChapterResult(chapter_no=book.chapter_no, title=book.title,
@@ -214,9 +227,7 @@ class DownloadRun:
 
     def write_report(self) -> Path:
         finished = datetime.now()
-        from .api_downloader import APIChapterDownloader
-        safe_title = APIChapterDownloader.sanitize_filename(self.series.title, max_length=50) or "series"
-        report_dir = self.download_dir / safe_title
+        report_dir = series_folder(self.download_dir, self.series)
         report_dir.mkdir(parents=True, exist_ok=True)
         path = report_dir / f"download-report-{self.started:%Y%m%d-%H%M%S}.json"
         report = {
